@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ipkalid.devports",
   "name": "Dev Ports",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "author": "Khalid Alhazmi",
   "license": "MIT",
   "description": "Your local dev servers, grouped by project folder, with their framework and one click to open them in the browser.",

@@ -60,7 +60,7 @@ Already on a standard Omarchy install:
 Optional:
 
 - `docker` to list containers
-- `qrencode` for the phone QR code (`omarchy pkg add qrencode`)
+- `qrencode` (the Arch package of the same name) for the phone QR code
 - `tmux` is detected automatically for *Go to terminal*
 
 ## Remove
