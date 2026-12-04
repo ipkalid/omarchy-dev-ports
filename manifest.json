@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "id": "ipkalid.devports",
+  "name": "Dev Ports",
+  "version": "2.0.0",
+  "author": "Khalid Alhazmi",
+  "license": "MIT",
+  "description": "Your local dev servers, grouped by project folder, with their framework and one click to open them in the browser.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "DevPorts.qml"
+  },
+  "barWidget": {
+    "displayName": "Dev Ports",
+    "description": "Running dev servers grouped by repository, with health, stack controls, phone QR, terminal jump and restart",
+    "category": "Development",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showServerType": true,
+      "hideWhenEmpty": true,
+      "includeDocker": true,
+      "confirmStop": true,
+      "refreshIntervalSec": 5,
+      "ignoredPorts": "",
+      "showCount": false,
+      "healthChecks": true,
+      "notifyOnStop": false,
+      "density": "Auto"
+    },
+    "schema": [
+      {
+        "key": "showServerType",
+        "type": "boolean",
+        "label": "Show server type",
+        "defaultValue": true,
+        "description": "Name each server by its framework (Vite, Next.js, Django...) with its icon. Off shows the command instead."
+      },
+      {
+        "key": "showCount",
+        "type": "boolean",
+        "label": "Show count on bar icon",
+        "defaultValue": false,
+        "description": "Put the number of running servers on the bar icon. The tooltip and panel always show it."
+      },
+      {
+        "key": "density",
+        "type": "enum",
+        "label": "Density",
+        "options": [
+          "Auto",
+          "Comfortable",
+          "Compact"
+        ],
+        "defaultValue": "Auto",
+        "description": "Compact puts each app on one line. Auto switches to it when more than 8 apps are running."
+      },
+      {
+        "key": "hideWhenEmpty",
+        "type": "boolean",
+        "label": "Hide when nothing is running",
+        "defaultValue": true,
+        "description": "Leave no gap in the bar while no dev server is running."
+      },
+      {
+        "key": "includeDocker",
+        "type": "boolean",
+        "label": "Include Docker containers",
+        "defaultValue": true,
+        "description": "List running containers with a published port: Compose services under their project folder, others in a Docker group."
+      },
+      {
+        "key": "healthChecks",
+        "type": "boolean",
+        "label": "Health checks",
+        "defaultValue": true,
+        "description": "While the panel is open, ask each app for its page every few seconds and show a green, amber or red dot. Only talks to localhost."
+      },
+      {
+        "key": "notifyOnStop",
+        "type": "boolean",
+        "label": "Notify when a server stops",
+        "defaultValue": false,
+        "description": "Send a notification when a server exits on its own (crash, killed in its terminal). Stopping it from the panel never notifies."
+      },
+      {
+        "key": "confirmStop",
+        "type": "boolean",
+        "label": "Confirm before stopping",
+        "defaultValue": true,
+        "description": "Ask before stopping a server. Off stops it immediately."
+      },
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 2,
+        "max": 120,
+        "step": 1,
+        "defaultValue": 5,
+        "description": "Seconds between scans while the panel is closed. Open, it scans every 2 seconds."
+      },
+      {
+        "key": "ignoredPorts",
+        "type": "string",
+        "label": "Ignored ports",
+        "defaultValue": "",
+        "description": "Comma-separated ports to leave out, e.g. 9229,24678."
+      }
+    ]
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "panel.title": "Dev servers",
+  "panel.none": "Nothing running",
+  "panel.apps": {
+    "one": "%1 app",
+    "other": "%1 apps"
+  },
+  "panel.services": {
+    "one": "%1 service",
+    "other": "%1 services"
+  },
+  "panel.containers": {
+    "one": "%1 container",
+    "other": "%1 containers"
+  },
+  "panel.emptyHint": "Start a dev server inside a project folder (npm run dev, manage.py runserver, cargo run...) and it shows up here.",
+  "panel.keys": "↵ open   / filter   t terminal   q phone   x stop   S stack",
+  "bar.empty": "No dev servers running",
+  "bar.tooltip": {
+    "one": "%1 dev server running",
+    "other": "%1 dev servers running"
+  },
+  "filter.placeholder": "Filter by app, port, type or repo",
+  "filter.none": "Nothing matches",
+  "group.openFolder": "Open folder",
+  "row.also": "Also listening on %1",
+  "row.lan": "LAN",
+  "row.network": "Reachable from your network, not just this machine",
+  "row.cpu": "%1% CPU",
+  "health.up": "Responding",
+  "health.error": "Server error (5xx)",
+  "health.down": "Not responding",
+  "health.starting": "Starting",
+  "chip.open": "Click to open · middle-click to stop",
+  "chip.copy": "Click to copy address · middle-click to stop",
+  "up.now": "just started",
+  "up.minutes": {
+    "one": "up %1 min",
+    "other": "up %1 min"
+  },
+  "up.hours": {
+    "one": "up %1 hr",
+    "other": "up %1 hr"
+  },
+  "up.days": {
+    "one": "up %1 day",
+    "other": "up %1 days"
+  },
+  "ago.now": "just now",
+  "ago.minutes": {
+    "one": "%1 min ago",
+    "other": "%1 min ago"
+  },
+  "ago.hours": {
+    "one": "%1 hr ago",
+    "other": "%1 hr ago"
+  },
+  "ago.days": {
+    "one": "%1 day ago",
+    "other": "%1 days ago"
+  },
+  "recent.title": "Recently stopped",
+  "recent.stopped": "stopped %1",
+  "qr.title": "Open %1 on your phone",
+  "qr.hint": "Scan with a phone on the same Wi-Fi. Esc to close.",
+  "action.open": "Open",
+  "action.openTip": "Open in browser",
+  "action.openAll": "Open all apps",
+  "action.copy": "Copy URL",
+  "action.copyLan": "Copy LAN URL",
+  "action.terminal": "Go to its terminal",
+  "action.phone": "Open on phone",
+  "action.stop": "Stop",
+  "action.stopStack": "Stop the whole stack",
+  "action.pin": "Pin to top",
+  "action.unpin": "Unpin",
+  "action.restart": "Restart",
+  "action.restartTip": "Run it again in a new terminal",
+  "action.cancel": "Cancel",
+  "confirm.stop": "Stop %1?",
+  "confirm.stopStack": {
+    "one": "Stop %2 and its %1 server?",
+    "other": "Stop %2 and all %1 servers?"
+  },
+  "confirm.restart": "Run “%1” again in a new terminal?",
+  "notice.copied": "Copied %1",
+  "notice.stopped": "Stopping %1…",
+  "notice.stoppedStack": "Stopping %1…",
+  "notice.restarting": "Starting %1 in a new terminal…",
+  "notice.notWeb": "Not a web server",
+  "notice.notLan": "Only reachable from this machine",
+  "notice.noWindow": "No window to go to",
+  "notify.title": "%1 stopped",
+  "notify.body": "It exited on its own (%1).",
+  "bar.recent": "No dev servers running · recently stopped stacks inside",
+  "notice.noQr": "Install qrencode to show a QR code"
+}
