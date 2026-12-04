@@ -139,5 +139,289 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(devports.stop_container("; rm -rf /")["ok"], False)
 
 
+class ReviewFixTests(unittest.TestCase):
+    """Marketplace review of 2.0.1: history privacy, exact restart, pidfd
+    stop, health deadline."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_state = devports.STATE_DIR
+        devports.STATE_DIR = Path(self.tmp.name) / "state"
+        self.procs = []
+
+    def tearDown(self):
+        for p in self.procs:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        devports.STATE_DIR = self.old_state
+        self.tmp.cleanup()
+
+    def spawn(self, *args, **kw):
+        import subprocess
+        p = subprocess.Popen(list(args), **kw)
+        self.procs.append(p)
+        return p
+
+    def wait_for(self, cond, timeout=5):
+        import time
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    # --- history is private -------------------------------------------------
+
+    def test_state_is_written_owner_only(self):
+        import os
+        devports.save_json(devports.STATE_DIR / "history.json", {"a": 1})
+        self.assertEqual(os.stat(devports.STATE_DIR).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(devports.STATE_DIR / "history.json").st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in devports.STATE_DIR.iterdir()], ["history.json"])
+
+    def test_old_readable_copies_are_tightened_and_links_refused(self):
+        import os
+        d = devports.STATE_DIR
+        d.mkdir(mode=0o755)
+        f = d / "history.json"
+        f.write_text("{}")
+        os.chmod(f, 0o644)
+        self.assertEqual(devports.load_json(f, {}), {})
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+        f.unlink()
+        other = Path(self.tmp.name) / "elsewhere.json"
+        other.write_text('{"x": 1}')
+        f.symlink_to(other)
+        self.assertEqual(devports.load_json(f, {}), {})
+
+    def test_secret_looking_arguments_are_never_recorded(self):
+        for args in (["node", "server.js", "--password=hunter2"], ["bun", "dev", "--token", "x"],
+                     ["python3", "app.py", "postgres://me:pw@localhost/db"], ["npm", "run", "dev", "--api-key=1"]):
+            self.assertTrue(devports.looks_sensitive(args), args)
+        self.assertFalse(devports.looks_sensitive(["bun", "run", "stack", "start"]))
+        self.assertFalse(devports.looks_sensitive(["bun", "run", "--filter", "apps/auth", "dev"]))
+
+    # --- restart replays exactly what was recorded ----------------------------
+
+    def test_exact_cmdline_keeps_empty_arguments(self):
+        p = self.spawn(sys.executable, "-c", "import time; time.sleep(30)", "", "a b", "")
+        self.assertTrue(self.wait_for(lambda: devports.exact_cmdline(p.pid) and devports.exact_cmdline(p.pid)[-1] == ""))
+        self.assertEqual(devports.exact_cmdline(p.pid)[1:], ["-c", "import time; time.sleep(30)", "", "a b", ""])
+
+    def test_too_long_commands_are_not_captured(self):
+        p = self.spawn(sys.executable, "-c", "import time; time.sleep(30)", "x" * 5000)
+        self.assertTrue(self.wait_for(lambda: Path(f"/proc/{p.pid}/cmdline").read_bytes().endswith(b"x\0")))
+        self.assertIsNone(devports.exact_cmdline(p.pid))
+
+    def test_program_is_bound_to_the_running_executable(self):
+        import os
+        p = self.spawn(sys.executable, "-c", "import time; time.sleep(30)")
+        self.assertTrue(self.wait_for(lambda: devports.exact_cmdline(p.pid) is not None
+                                      and devports.exact_cmdline(p.pid)[0] == sys.executable))
+        prog = devports.program_of(p.pid, sys.executable, os.getcwd())
+        self.assertIsNotNone(prog)
+        self.assertEqual(os.path.realpath(prog[0]), os.path.realpath(sys.executable))
+        # A name that resolves to a different file is refused.
+        self.assertIsNone(devports.program_of(p.pid, "/bin/sh", os.getcwd()))
+
+    def record(self, **over):
+        rec = {"cwd": str(devports.HOME), "program": "/bin/sh", "programId": [0, 0],
+               "args": ["sh", "-c", "true"], "name": "x", "lastSeen": 1}
+        import os
+        st = os.stat(rec["program"])
+        rec["programId"] = [st.st_dev, st.st_ino]
+        rec.update(over)
+        return rec
+
+    def test_restart_refuses_records_that_do_not_match_their_id(self):
+        rec = self.record()
+        sid = devports.record_id(rec)
+        self.assertTrue(devports.valid_record(sid, rec))
+        tampered = dict(rec, args=["sh", "-c", "rm -rf ~"])
+        devports.save_json(devports.STATE_DIR / "history.json", {sid: tampered})
+        self.assertEqual(devports.restart(sid), {"ok": False, "error": "unknown"})
+
+    def test_restart_refuses_a_changed_program(self):
+        rec = self.record(programId=[1, 1])
+        sid = devports.record_id(rec)
+        devports.save_json(devports.STATE_DIR / "history.json", {sid: rec})
+        self.assertEqual(devports.restart(sid), {"ok": False, "error": "program changed"})
+
+    def test_restart_refuses_old_format_records(self):
+        devports.save_json(devports.STATE_DIR / "history.json",
+                           {"abcdefabcdef": {"cwd": str(devports.HOME), "args": ["sh"], "name": "x", "lastSeen": 1}})
+        self.assertEqual(devports.restart("abcdefabcdef")["ok"], False)
+
+    # --- stop holds every target by a pidfd ---------------------------------
+
+    def test_stop_tree_stops_the_whole_tree(self):
+        import subprocess
+        p = self.spawn(sys.executable, "-c",
+                       "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); time.sleep(30)")
+        self.assertTrue(self.wait_for(lambda: devports.children_map().get(p.pid)))
+        child = devports.children_map()[p.pid][0]
+        start = devports.stat_fields(p.pid)[2]
+        r = devports.stop_tree(p.pid, start)
+        self.assertEqual(r, {"ok": True, "signalled": 2})
+        p.wait(timeout=5)
+        self.assertTrue(self.wait_for(lambda: devports.stat_fields(child) is None or
+                                      Path(f"/proc/{child}/stat").read_text().split(") ")[1][0] == "Z"))
+        del subprocess
+
+    def test_stop_tree_refuses_a_different_start_time(self):
+        p = self.spawn(sys.executable, "-c", "import time; time.sleep(30)")
+        start = devports.stat_fields(p.pid)[2]
+        self.assertEqual(devports.stop_tree(p.pid, start + 1), {"ok": False, "error": "gone"})
+        self.assertIsNone(p.poll())
+
+    def test_stop_signals_only_through_pidfds(self):
+        src = (ROOT / "bin/devports.py").read_text()
+        self.assertNotIn("os.kill(", src)
+        self.assertIn("pidfd_send_signal(pinned[p], signal.SIGTERM)", src)
+
+    # --- health has one deadline --------------------------------------------
+
+    def test_a_trickling_server_cannot_hold_the_health_helper(self):
+        # Headers arrive one byte every 0.5 s, forever: no single socket read
+        # ever times out, so only the batch deadline can end the probe.
+        import socket
+        import subprocess
+        import threading
+        import time
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+
+        def trickle():
+            conn, _ = srv.accept()
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            while not stop.is_set():
+                try:
+                    conn.sendall(b"a")
+                except OSError:
+                    break
+                time.sleep(0.5)
+            conn.close()
+
+        threading.Thread(target=trickle, daemon=True).start()
+        try:
+            t0 = time.time()
+            out = subprocess.run([sys.executable, "-I", str(ROOT / "bin/devports.py"), "health",
+                                  f"http://127.0.0.1:{port}/"], capture_output=True, text=True, timeout=20)
+            took = time.time() - t0
+            self.assertGreaterEqual(took, devports.HEALTH_DEADLINE_SEC - 0.5)
+            self.assertLess(took, devports.HEALTH_DEADLINE_SEC + 3)
+            self.assertIn('"down"', out.stdout)
+        finally:
+            stop.set()
+            srv.close()
+    # --- 2.0.2 follow-ups ---------------------------------------------------
+
+    def launch_stack(self, base, sub):
+        """A launcher started from repo/<sub> that runs two web servers."""
+        import socket
+        ports = []
+        for _ in range(2):
+            with socket.socket() as t:
+                t.bind(("127.0.0.1", 0))
+                ports.append(t.getsockname()[1])
+        repo = base / "repo"
+        (repo / sub).mkdir(parents=True)
+        (repo / ".git").mkdir()
+        (repo / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        (repo / "package.json").write_text('{"name": "repo"}')
+        code = ("import subprocess,sys,time\n"
+                + "".join(f"subprocess.Popen([sys.executable,'-m','http.server','--bind','127.0.0.1','{p}'],"
+                          "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n" for p in ports)
+                + "time.sleep(60)\n")
+        (repo / sub / "launch.py").write_text(code)
+        p = self.spawn(sys.executable, "launch.py", cwd=repo / sub)
+        import socket as so
+
+        def up():
+            for port in ports:
+                try:
+                    so.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                except OSError:
+                    return False
+            return True
+        self.assertTrue(self.wait_for(up, 10))
+        return p, repo
+
+    def test_restart_confirms_the_folder_it_runs_in(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=devports.HOME) as t:
+            p, repo = self.launch_stack(Path(t), "tools/dev")
+            d = devports.scan([])
+            g = [g for g in d["groups"] if g["path"] == str(repo)][0]
+            self.assertIsNotNone(g["stack"])
+            self.assertEqual(g["stack"]["pid"], p.pid)
+            r = devports.stop_tree(g["stack"]["pid"], g["stack"]["start"])
+            self.assertTrue(r["ok"])
+            p.wait(timeout=5)
+            rec = [x for x in devports.scan([])["recent"] if x["id"] == g["stack"]["id"]][0]
+            # The launcher's own folder, not the repository root.
+            self.assertEqual(rec["folder"], str(repo / "tools/dev"))
+            self.assertTrue(rec["command"].endswith(" launch.py"))
+            del os
+
+    def test_history_off_keeps_nothing(self):
+        import os
+        import tempfile
+        devports.save_json(devports.STATE_DIR / "history.json", {"x": 1})
+        os.environ["DEVPORTS_HISTORY"] = "0"
+        try:
+            with tempfile.TemporaryDirectory(dir=devports.HOME) as t:
+                p, repo = self.launch_stack(Path(t), "dev")
+                d = devports.scan([])
+                self.assertEqual(d["recent"], [])
+                self.assertFalse((devports.STATE_DIR / "history.json").exists())
+                devports.stop_tree(p.pid, devports.stat_fields(p.pid)[2])
+        finally:
+            del os.environ["DEVPORTS_HISTORY"]
+
+    def test_secret_heuristic_covers_flag_values(self):
+        for args in (["curl", "-u", "me:pw", "http://x"], ["app", "-H", "X-Thing: 1"],
+                     ["app", "--key=abc"], ["app", "--header", "Authorization: Basic eA=="]):
+            self.assertTrue(devports.looks_sensitive(args), args)
+        self.assertFalse(devports.looks_sensitive(["vite", "-p", "5173"]))
+
+    def test_tls_probe_has_a_total_deadline(self):
+        import socket
+        import threading
+        import time
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+
+        def trickle():
+            conn, _ = srv.accept()
+            while not stop.is_set():
+                try:
+                    conn.sendall(b"\x16")
+                except OSError:
+                    break
+                time.sleep(0.1)
+            conn.close()
+
+        threading.Thread(target=trickle, daemon=True).start()
+        try:
+            t0 = time.time()
+            self.assertFalse(devports.probe_tls(port, 1, {}))
+            self.assertLess(time.time() - t0, 1.0)
+        finally:
+            stop.set()
+            srv.close()
+
+
 if __name__ == "__main__":
     unittest.main()

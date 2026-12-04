@@ -16,6 +16,9 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
+import stat as statmod
 import signal
 import socket
 import ssl
@@ -153,6 +156,100 @@ def read(path: Path, limit: int = 65536) -> str:
 def cmdline(pid: int) -> list[str]:
     raw = read(Path(f"/proc/{pid}/cmdline"))
     return [a for a in raw.split("\0") if a][:64]
+
+
+MAX_CMDLINE = 4096
+
+
+def exact_cmdline(pid: int) -> list[str] | None:
+    """The exact argument vector, empty arguments included, or None when it
+    cannot be captured whole: too long, not valid UTF-8, or rewritten by the
+    program (process.title and similar drop the final NUL)."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            raw = fh.read(MAX_CMDLINE + 1)
+    except OSError:
+        return None
+    if not raw or len(raw) > MAX_CMDLINE or not raw.endswith(b"\0"):
+        return None
+    try:
+        return raw[:-1].decode("utf-8").split("\0")
+    except UnicodeDecodeError:
+        return None
+
+
+# Arguments that look like they carry a secret. Stacks started with one are
+# never written to disk, so they can't be restarted from the panel.
+SECRET_ARG = re.compile(
+    r"pass(word|wd|phrase)?\b|secret|token|api[-_]?key|credential|private[-_]?key|access[-_]?key|bearer|"
+    r"auth[-_]?key|client[-_]?secret|authorization|cookie|^--?key\b|^--?pw\b|://[^/\s@]*:[^/\s@]*@", re.I)
+# Flags whose next argument is a credential (curl-style -u user:pw, -p PASS).
+SECRET_FLAG = re.compile(r"^(-u|--user|-p|--pass|-P|-H|--header|-k|--key|-a|--auth)$")
+
+
+def looks_sensitive(args: list[str]) -> bool:
+    """A heuristic, not a guarantee: the Remember stopped stacks setting
+    turns recording off entirely."""
+    for i, a in enumerate(args[1:], 1):
+        if SECRET_ARG.search(a):
+            return True
+        if SECRET_FLAG.match(a) and i + 1 < len(args) and not args[i + 1].isdigit():
+            return True
+        if re.fullmatch(r"[^:/\s]+:[^/\s]+", a) and args[i - 1] in ("-u", "--user"):
+            return True
+    return False
+
+
+def env_path(pid: int) -> str:
+    raw = read(Path(f"/proc/{pid}/environ"), 1 << 18)
+    for item in raw.split("\0"):
+        if item.startswith("PATH="):
+            return item[5:]
+    return os.environ.get("PATH", "")
+
+
+def program_of(pid: int, argv0: str, cwd: str) -> tuple[str, list[int]] | None:
+    """The absolute path argv[0] named, when it is the very file the process
+    runs (same device and inode as /proc/PID/exe). Restart runs this path,
+    never a fresh PATH lookup of the recorded text."""
+    try:
+        exe = os.stat(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+    if not argv0:
+        return None
+    if "/" in argv0:
+        cand = argv0 if argv0.startswith("/") else os.path.join(cwd, argv0)
+    else:
+        cand = shutil.which(argv0, path=env_path(pid)) or ""
+    if not cand:
+        return None
+    try:
+        st = os.stat(cand)
+    except OSError:
+        return None
+    if (st.st_dev, st.st_ino) != (exe.st_dev, exe.st_ino) or not statmod.S_ISREG(st.st_mode):
+        return None
+    return os.path.abspath(cand), [st.st_dev, st.st_ino]
+
+
+def record_id(rec: dict) -> str:
+    """The id is a hash of everything Restart uses, so the record the panel
+    showed is the one that runs."""
+    blob = json.dumps([rec.get("cwd"), rec.get("program"), rec.get("programId"), rec.get("args")])
+    return hashlib.sha256(blob.encode()).hexdigest()[:12]
+
+
+def valid_record(sid: str, rec) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    args, prog, pid_ = rec.get("args"), rec.get("program"), rec.get("programId")
+    return (isinstance(args, list) and args and all(isinstance(a, str) for a in args)
+            and isinstance(prog, str) and prog.startswith("/")
+            and isinstance(pid_, list) and len(pid_) == 2 and all(isinstance(x, int) for x in pid_)
+            and isinstance(rec.get("cwd"), str) and not looks_sensitive(args)
+            and isinstance(rec.get("name"), str) and isinstance(rec.get("lastSeen"), int)
+            and record_id(rec) == sid)
 
 
 def stat_fields(pid: int) -> tuple[int, int, int] | None:
@@ -371,12 +468,23 @@ def probe_tls(port: int, start: int, cache: dict) -> bool:
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     ok = False
+
+    def expired(*_):
+        raise TimeoutError
+
+    # 0.25 s per socket read, and 0.5 s in all: a server that trickles its
+    # handshake can't hold the scan.
+    old = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.25) as s:
             with ctx.wrap_socket(s, server_hostname="localhost"):
                 ok = True
     except (OSError, ssl.SSLError, ValueError):
         ok = False
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
     cache[key] = ok
     return ok
 
@@ -484,22 +592,66 @@ def runtime_dir() -> Path:
     return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{UID}")
 
 
-def load_json(path: Path, default):
+def private_dir(path: Path) -> bool:
+    """Make sure a state folder is ours and owner-only (0700)."""
     try:
-        value = json.loads(read(path, 1 << 20)) if path.exists() else default
-        return value if isinstance(value, type(default)) else default
-    except ValueError:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        st = os.lstat(path)
+        if not statmod.S_ISDIR(st.st_mode) or st.st_uid != UID:
+            return False
+        if st.st_mode & 0o077:
+            os.chmod(path, 0o700)
+        return True
+    except OSError:
+        return False
+
+
+def load_json(path: Path, default):
+    """Read a state file only if it is a regular file we own (no links);
+    a copy an older version left readable by others is made 0600."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
         return default
+    try:
+        st = os.fstat(fd)
+        if not statmod.S_ISREG(st.st_mode) or st.st_uid != UID or st.st_size > (1 << 20):
+            return default
+        if st.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            value = json.loads(fh.read().decode("utf-8", "replace"))
+        return value if isinstance(value, type(default)) else default
+    except (OSError, ValueError):
+        return default
+    finally:
+        os.close(fd)
 
 
 def save_json(path: Path, value) -> None:
+    """Write owner-only from creation: a fresh 0600 file, then rename."""
+    if not private_dir(path.parent):
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(value))
-        tmp.replace(path)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(value))
+        os.replace(tmp, path)
     except OSError:
-        pass
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def clean_old_temp() -> None:
+    """Version 2.0 wrote <name>.tmp with the default umask; remove any left."""
+    for name in ("history.tmp", "pins.tmp"):
+        try:
+            (STATE_DIR / name).unlink()
+        except OSError:
+            pass
 
 
 def exe_base(pid: int) -> str:
@@ -700,7 +852,12 @@ def scan(args: list[str]) -> dict:
         g["servers"].append(r)
 
     pins = set(load_json(STATE_DIR / "pins.json", []))
-    history = load_json(STATE_DIR / "history.json", {})
+    clean_old_temp()
+    remember = os.environ.get("DEVPORTS_HISTORY", "1") != "0"
+    # Older or tampered records (no verified program, secrets) are dropped;
+    # with Remember stopped stacks off, everything is.
+    history = {k: v for k, v in load_json(STATE_DIR / "history.json", {}).items()
+               if remember and valid_record(k, v)}
     running_ids = set()
     out = []
     for g in groups.values():
@@ -725,13 +882,23 @@ def scan(args: list[str]) -> dict:
                     scwd = os.readlink(f"/proc/{spid}/cwd")
                 except OSError:
                     scwd = g["path"]
-                sid = hashlib.sha1(("\0".join([scwd, *sargs])).encode()).hexdigest()[:12]
+                exact = exact_cmdline(spid)
+                prog = program_of(spid, exact[0], scwd) if exact else None
+                rec = None
+                # Only a complete, verified, secret-free command is kept for Restart.
+                if exact and prog and not looks_sensitive(exact) and under(Path(scwd), [HOME]):
+                    rec = {"cwd": scwd, "program": prog[0], "programId": prog[1], "args": exact}
+                    sid = record_id(rec)
+                else:
+                    sid = hashlib.sha256(("\0".join([scwd, *sargs])).encode()).hexdigest()[:12]
                 g["stack"] = {"pid": spid, "start": sf[2], "id": sid,
                               "command": " ".join(sargs)[:200], "servers": tally[spid]}
                 running_ids.add(sid)
-                history[sid] = {"name": g["name"], "branch": g["branch"], "display": g["display"],
-                                "cwd": scwd, "args": sargs[:64], "lastSeen": int(now),
-                                "apps": [r.get("app", "").split("/")[-1] or r["type"] for r in g["servers"] if r["kind"] == "app"][:12]}
+                if rec and remember:
+                    rec.update({"name": g["name"], "branch": g["branch"], "display": g["display"],
+                                "lastSeen": int(now),
+                                "apps": [r.get("app", "").split("/")[-1] or r["type"] for r in g["servers"] if r["kind"] == "app"][:12]})
+                    history[sid] = rec
         for r in g["servers"]:
             r.pop("stackPid", None)
         out.append(g)
@@ -743,15 +910,25 @@ def scan(args: list[str]) -> dict:
                and Path(str(v.get("cwd", ""))).is_dir()}
     recent = [
         {"id": k, "name": v["name"], "branch": v.get("branch", ""), "display": v.get("display", ""),
-         "command": " ".join(v.get("args", []))[:200], "stoppedAt": v["lastSeen"], "apps": v.get("apps", [])}
+         "command": shlex.join([v["program"], *v["args"][1:]]), "folder": v["cwd"],
+         "stoppedAt": v["lastSeen"], "apps": v.get("apps", [])}
         for k, v in sorted(history.items(), key=lambda kv: -kv[1]["lastSeen"]) if k not in running_ids
     ][:5]
 
-    save_json(STATE_DIR / "history.json", history)
+    if remember:
+        save_json(STATE_DIR / "history.json", history)
+    else:
+        try:
+            (STATE_DIR / "history.json").unlink()
+        except OSError:
+            pass
     save_json(tls_path, dict(list(tls_cache.items())[-200:]))
     save_json(cpu_path, cpu_next)
     return {"groups": out, "recent": recent, "lanIp": ip,
             "count": sum(len(g["servers"]) for g in out), "now": int(now)}
+
+
+HEALTH_DEADLINE_SEC = 4
 
 
 def health(urls: list[str]) -> dict:
@@ -784,8 +961,14 @@ def health(urls: list[str]) -> dict:
             return "down"
 
     urls = [u for u in urls if ok_url.fullmatch(u)][:40]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        return dict(zip(urls, pool.map(one, urls)))
+    # One deadline for the whole batch: a server that trickles its answer
+    # counts as down, and main() exits without waiting for its thread.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    futures = {u: pool.submit(one, u) for u in urls}
+    concurrent.futures.wait(futures.values(), timeout=HEALTH_DEADLINE_SEC)
+    result = {u: (f.result() if f.done() else "down") for u, f in futures.items()}
+    pool.shutdown(wait=False, cancel_futures=True)
+    return result
 
 
 def _tmux(*args: str) -> str:
@@ -855,20 +1038,73 @@ def focus(pid: int, start: int) -> dict:
     return {"ok": True}
 
 
+def _alive(fd: int) -> bool:
+    try:
+        signal.pidfd_send_signal(fd, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _pidfd(pid: int) -> int | None:
+    try:
+        return os.pidfd_open(pid)
+    except OSError:
+        return None
+
+
 def stop_tree(pid: int, start: int) -> dict:
-    """SIGTERM a process and everything it started, children first."""
-    sf = stat_fields(pid)
-    if not sf or sf[2] != start:
-        return {"ok": False, "error": "gone"}
-    if not owned(pid) or pid == os.getpid() or pid == os.getppid():
+    """SIGTERM a process and everything it started, children first.
+
+    Every target is held by a pidfd, so a PID reused by another process can
+    never be signalled: the root is pinned and its start time re-checked
+    through the handle; a child is accepted only if, after pinning it, it
+    still names a pinned parent that is still alive (so that PID could not
+    have been reused in between). Signals go through the pidfds."""
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        return {"ok": False, "error": "unsupported"}
+    if pid in (os.getpid(), os.getppid()):
         return {"ok": False, "error": "not yours"}
-    targets = [p for p in reversed(descendants(pid, children_map())) if owned(p)] + [pid]
-    for p in targets:
-        try:
-            os.kill(p, signal.SIGTERM)
-        except OSError:
-            pass
-    return {"ok": True, "signalled": len(targets)}
+    root_fd = _pidfd(pid)
+    if root_fd is None:
+        return {"ok": False, "error": "gone"}
+    pinned = {pid: root_fd}
+    order: list[int] = []
+    try:
+        sf = stat_fields(pid)
+        if not sf or sf[2] != start or not _alive(root_fd):
+            return {"ok": False, "error": "gone"}
+        if not owned(pid):
+            return {"ok": False, "error": "not yours"}
+        kids = children_map()
+        frontier = [pid]
+        while frontier and len(order) < 2000:
+            parent = frontier.pop(0)
+            for c in kids.get(parent, []):
+                if c in pinned or c in (os.getpid(), os.getppid()):
+                    continue
+                fd = _pidfd(c)
+                if fd is None:
+                    continue
+                csf = stat_fields(c)
+                if (csf and csf[0] == parent and csf[2] >= sf[2] and owned(c)
+                        and _alive(fd) and _alive(pinned[parent])):
+                    pinned[c] = fd
+                    order.append(c)
+                    frontier.append(c)
+                else:
+                    os.close(fd)
+        sent = 0
+        for p in [*reversed(order), pid]:
+            try:
+                signal.pidfd_send_signal(pinned[p], signal.SIGTERM)
+                sent += 1
+            except OSError:
+                pass
+        return {"ok": True, "signalled": sent}
+    finally:
+        for fd in pinned.values():
+            os.close(fd)
 
 
 def stop(pid: int, start: int) -> dict:
@@ -884,17 +1120,25 @@ def restart(stack_id: str) -> dict:
     if not re.fullmatch(r"[0-9a-f]{12}", stack_id):
         return {"ok": False, "error": "bad id"}
     entry = load_json(STATE_DIR / "history.json", {}).get(stack_id)
-    if not isinstance(entry, dict):
+    # The record must be whole and still hash to the id the panel confirmed.
+    if not valid_record(stack_id, entry):
         return {"ok": False, "error": "unknown"}
-    cwd, argv = str(entry.get("cwd", "")), entry.get("args", [])
+    cwd, program, argv = entry["cwd"], entry["program"], entry["args"]
     if not (cwd.startswith("/") and Path(cwd).is_dir() and under(Path(cwd), [HOME])):
         return {"ok": False, "error": "folder gone"}
-    if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
-        return {"ok": False, "error": "no command"}
-    # The command runs as positional arguments, never through a shell
-    # string; the terminal stays open after it exits so errors stay visible.
+    try:
+        st = os.stat(program)
+    except OSError:
+        return {"ok": False, "error": "program gone"}
+    # The same file that ran before (an upgrade or a swap refuses to replay).
+    if [st.st_dev, st.st_ino] != entry["programId"] or not os.access(program, os.X_OK):
+        return {"ok": False, "error": "program changed"}
+    # Exactly the recorded vector, with the verified absolute program in
+    # place of argv[0], as positional arguments, never a shell string. The
+    # terminal stays open after it exits so errors stay visible.
     cmd = ["setsid", "uwsm-app", "--", "xdg-terminal-exec", f"--dir={cwd}",
-           "bash", "-c", '"$@"; status=$?; echo; echo "[exited $status]"; exec bash', "devports", *argv]
+           "bash", "-c", '"$@"; status=$?; echo; echo "[exited $status]"; exec bash', "devports",
+           program, *argv[1:]]
     try:
         subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
@@ -942,7 +1186,8 @@ def main() -> int:
     if not a or a[0] == "scan":
         result = scan(a[1:])
     elif a[0] == "health":
-        result = health(a[1:])
+        print(json.dumps(health(a[1:])), flush=True)
+        os._exit(0)   # don't wait for a probe thread still stuck on a socket
     elif a[0] in ("stop", "stop-tree", "focus") and len(a) == 3 and num(a[1]) and num(a[2]):
         result = {"stop": stop, "stop-tree": stop_tree, "focus": focus}[a[0]](int(a[1]), int(a[2]))
     elif a[0] == "stop-container" and len(a) == 2:

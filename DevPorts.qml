@@ -29,6 +29,7 @@ Panel {
   readonly property bool confirmStop: setting("confirmStop", true) !== false
   readonly property bool healthChecks: setting("healthChecks", true) !== false
   readonly property bool notifyOnStop: setting("notifyOnStop", false) === true
+  readonly property bool rememberStacks: setting("rememberStacks", true) !== false
   readonly property string density: String(setting("density", "Auto"))
   readonly property string ignoredPorts: String(setting("ignoredPorts", "")).replace(/[^0-9,]/g, "").slice(0, 400)
 
@@ -194,7 +195,7 @@ Panel {
     var cmd = helperCmd(["scan"])
     if (root.includeDocker) cmd.push("--docker")
     scanner.command = cmd
-    scanner.environment = { "DEVPORTS_IGNORE": root.ignoredPorts }
+    scanner.environment = { "DEVPORTS_IGNORE": root.ignoredPorts, "DEVPORTS_HISTORY": root.rememberStacks ? "1" : "0" }
     scanner.running = true
     scanDeadline.restart()
   }
@@ -298,10 +299,16 @@ Panel {
     if (urls.length === 0) return
     prober.command = helperCmd(["health"].concat(urls.slice(0, 40)))
     prober.running = true
+    probeDeadline.restart()
   }
+
+  // The helper has its own 4 s deadline; if it still hasn't exited, stop it
+  // so the next probe can run.
+  Timer { id: probeDeadline; interval: 7000; onTriggered: if (prober.running) prober.running = false }
 
   Process {
     id: prober
+    onExited: probeDeadline.stop()
     stdout: StdioCollector {
       id: probeOut
       waitForEnd: true
@@ -432,7 +439,7 @@ Panel {
     if (p.action === "stopStack")
       return strings.tn("confirm.stopStack", p.subject.stack.servers).arg(num(p.subject.stack.servers)).arg(p.subject.name)
         + "\n" + p.subject.stack.command
-    if (p.action === "restart") return t("confirm.restart").arg(p.subject.command)
+    if (p.action === "restart") return t("confirm.restart") + "\n\n" + Model.breakable(p.subject.command) + "\n\n" + t("confirm.restartIn").arg(Model.breakable(p.subject.folder))
     return ""
   }
 

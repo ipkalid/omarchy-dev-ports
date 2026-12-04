@@ -82,7 +82,7 @@
     "one": "Stop %2 and its %1 server?",
     "other": "Stop %2 and all %1 servers?"
   },
-  "confirm.restart": "Run “%1” again in a new terminal?",
+  "confirm.restart": "Run this command again in a new terminal?",
   "notice.copied": "Copied %1",
   "notice.stopped": "Stopping %1…",
   "notice.stoppedStack": "Stopping %1…",
@@ -93,5 +93,6 @@
   "notify.title": "%1 stopped",
   "notify.body": "It exited on its own (%1).",
   "bar.recent": "No dev servers running · recently stopped stacks inside",
-  "notice.noQr": "Install qrencode to show a QR code"
+  "notice.noQr": "Install qrencode to show a QR code",
+  "confirm.restartIn": "In %1"
 }
