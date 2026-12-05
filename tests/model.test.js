@@ -109,11 +109,10 @@ test("LAN urls must be private addresses", () => {
   assert.equal(M.safeLanUrl("http://8.8.8.8:80/"), "")
   assert.equal(M.safeLanUrl("javascript:1"), "")
 })
-test("stack and recent entries are validated", () => {
-  const r = M.parse(JSON.stringify({ groups: [{ name: "x", path: "/h/x", stack: { pid: 1, id: "bad" }, servers: [srv()] }],
-    recent: [{ id: "707de8bfca01", name: "<b>x</b>", command: "bun run stack", folder: "/h/x", stoppedAt: 5, apps: ["a"] }, { id: "nope" }] }))
+test("stack entries are validated", () => {
+  const r = M.parse(JSON.stringify({ groups: [{ name: "x", path: "/h/x", stack: { pid: 1, id: "bad" }, servers: [srv()] }] }))
   assert.equal(r.groups[0].stack, null)
-  assert.equal(r.recent.length, 1); assert.equal(r.recent[0].name, "<b>x</b>")
+  assert.equal(r.recent, undefined)
 })
 test("notification text is escaped", () => {
   assert.equal(M.escapeMarkup('<img src="x">&'), '&lt;img src="x"&gt;&amp;')
@@ -129,16 +128,5 @@ test("memory/CPU changes keep the row structure; new servers change it", () => {
   assert.equal(M.structureKey(a), M.structureKey(b))
   assert.notEqual(M.structureKey(a), M.structureKey(c))
   assert.equal(M.liveMap(b)["10:5173"].memKb, 999)
-})
-test("restart commands reach the dialog whole, with break points only", () => {
-  const long = "/home/u/.bun/bin/bun run stack start " + "x".repeat(300)
-  const d = M.parse(JSON.stringify({ groups: [], recent: [{ id: "abcdefabcdef", name: "p", command: long, folder: "/h/p/apps/web", stoppedAt: 1 }] }))
-  assert.equal(d.recent[0].command, long)
-  assert.equal(d.recent[0].folder, "/h/p/apps/web")
-  assert.equal(M.breakable(long).replace(/\u200B/g, ""), long)
-  assert.ok(M.breakable(long).split(/[\s\u200B]/).every(w => w.length <= 28))
-  const tooLong = M.parse(JSON.stringify({ groups: [], recent: [{ id: "abcdefabcdef", name: "p", command: "y".repeat(9000), folder: "/h/p", stoppedAt: 1 }] }))
-  assert.equal(M.parse(JSON.stringify({ groups: [], recent: [{ id: "abcdefabcdef", name: "p", command: "x", stoppedAt: 1 }] })).recent.length, 0)
-  assert.equal(tooLong.recent.length, 0)
 })
 console.log(`${n} tests passed`)

@@ -114,10 +114,6 @@ class ClassifyTests(unittest.TestCase):
         src = (ROOT / "bin/devports.py").read_text()
         self.assertNotIn("killpg", src)
 
-    def test_restart_takes_only_recorded_ids(self):
-        self.assertFalse(devports.restart("; rm -rf ~")["ok"])
-        self.assertFalse(devports.restart("000000000000")["ok"])
-
     def test_health_only_probes_localhost(self):
         self.assertEqual(devports.health(["http://example.com:80/", "file:///etc/passwd"]), {})
 
@@ -140,7 +136,7 @@ class ClassifyTests(unittest.TestCase):
 
 
 class ReviewFixTests(unittest.TestCase):
-    """Marketplace review of 2.0.1: history privacy, exact restart, pidfd
+    """Marketplace review: private state files, no saved commands, pidfd
     stop, health deadline."""
 
     def setUp(self):
@@ -173,87 +169,29 @@ class ReviewFixTests(unittest.TestCase):
             time.sleep(0.05)
         return False
 
-    # --- history is private -------------------------------------------------
+    # --- state files are private ---------------------------------------------
 
     def test_state_is_written_owner_only(self):
         import os
-        devports.save_json(devports.STATE_DIR / "history.json", {"a": 1})
+        devports.save_json(devports.STATE_DIR / "pins.json", ["/x"])
         self.assertEqual(os.stat(devports.STATE_DIR).st_mode & 0o777, 0o700)
-        self.assertEqual(os.stat(devports.STATE_DIR / "history.json").st_mode & 0o777, 0o600)
-        self.assertEqual([p.name for p in devports.STATE_DIR.iterdir()], ["history.json"])
+        self.assertEqual(os.stat(devports.STATE_DIR / "pins.json").st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in devports.STATE_DIR.iterdir()], ["pins.json"])
 
     def test_old_readable_copies_are_tightened_and_links_refused(self):
         import os
         d = devports.STATE_DIR
         d.mkdir(mode=0o755)
-        f = d / "history.json"
-        f.write_text("{}")
+        f = d / "pins.json"
+        f.write_text("[]")
         os.chmod(f, 0o644)
-        self.assertEqual(devports.load_json(f, {}), {})
+        self.assertEqual(devports.load_json(f, []), [])
         self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
         f.unlink()
         other = Path(self.tmp.name) / "elsewhere.json"
         other.write_text('{"x": 1}')
         f.symlink_to(other)
-        self.assertEqual(devports.load_json(f, {}), {})
-
-    def test_secret_looking_arguments_are_never_recorded(self):
-        for args in (["node", "server.js", "--password=hunter2"], ["bun", "dev", "--token", "x"],
-                     ["python3", "app.py", "postgres://me:pw@localhost/db"], ["npm", "run", "dev", "--api-key=1"]):
-            self.assertTrue(devports.looks_sensitive(args), args)
-        self.assertFalse(devports.looks_sensitive(["bun", "run", "stack", "start"]))
-        self.assertFalse(devports.looks_sensitive(["bun", "run", "--filter", "apps/auth", "dev"]))
-
-    # --- restart replays exactly what was recorded ----------------------------
-
-    def test_exact_cmdline_keeps_empty_arguments(self):
-        p = self.spawn(sys.executable, "-c", "import time; time.sleep(30)", "", "a b", "")
-        self.assertTrue(self.wait_for(lambda: devports.exact_cmdline(p.pid) and devports.exact_cmdline(p.pid)[-1] == ""))
-        self.assertEqual(devports.exact_cmdline(p.pid)[1:], ["-c", "import time; time.sleep(30)", "", "a b", ""])
-
-    def test_too_long_commands_are_not_captured(self):
-        p = self.spawn(sys.executable, "-c", "import time; time.sleep(30)", "x" * 5000)
-        self.assertTrue(self.wait_for(lambda: Path(f"/proc/{p.pid}/cmdline").read_bytes().endswith(b"x\0")))
-        self.assertIsNone(devports.exact_cmdline(p.pid))
-
-    def test_program_is_bound_to_the_running_executable(self):
-        import os
-        p = self.spawn(sys.executable, "-c", "import time; time.sleep(30)")
-        self.assertTrue(self.wait_for(lambda: devports.exact_cmdline(p.pid) is not None
-                                      and devports.exact_cmdline(p.pid)[0] == sys.executable))
-        prog = devports.program_of(p.pid, sys.executable, os.getcwd())
-        self.assertIsNotNone(prog)
-        self.assertEqual(os.path.realpath(prog[0]), os.path.realpath(sys.executable))
-        # A name that resolves to a different file is refused.
-        self.assertIsNone(devports.program_of(p.pid, "/bin/sh", os.getcwd()))
-
-    def record(self, **over):
-        rec = {"cwd": str(devports.HOME), "program": "/bin/sh", "programId": [0, 0],
-               "args": ["sh", "-c", "true"], "name": "x", "lastSeen": 1}
-        import os
-        st = os.stat(rec["program"])
-        rec["programId"] = [st.st_dev, st.st_ino]
-        rec.update(over)
-        return rec
-
-    def test_restart_refuses_records_that_do_not_match_their_id(self):
-        rec = self.record()
-        sid = devports.record_id(rec)
-        self.assertTrue(devports.valid_record(sid, rec))
-        tampered = dict(rec, args=["sh", "-c", "rm -rf ~"])
-        devports.save_json(devports.STATE_DIR / "history.json", {sid: tampered})
-        self.assertEqual(devports.restart(sid), {"ok": False, "error": "unknown"})
-
-    def test_restart_refuses_a_changed_program(self):
-        rec = self.record(programId=[1, 1])
-        sid = devports.record_id(rec)
-        devports.save_json(devports.STATE_DIR / "history.json", {sid: rec})
-        self.assertEqual(devports.restart(sid), {"ok": False, "error": "program changed"})
-
-    def test_restart_refuses_old_format_records(self):
-        devports.save_json(devports.STATE_DIR / "history.json",
-                           {"abcdefabcdef": {"cwd": str(devports.HOME), "args": ["sh"], "name": "x", "lastSeen": 1}})
-        self.assertEqual(devports.restart("abcdefabcdef")["ok"], False)
+        self.assertEqual(devports.load_json(f, []), [])
 
     # --- stop holds every target by a pidfd ---------------------------------
 
@@ -354,44 +292,36 @@ class ReviewFixTests(unittest.TestCase):
         self.assertTrue(self.wait_for(up, 10))
         return p, repo
 
-    def test_restart_confirms_the_folder_it_runs_in(self):
-        import os
+    def test_stacks_are_shown_and_stopped_but_never_saved(self):
         import tempfile
         with tempfile.TemporaryDirectory(dir=devports.HOME) as t:
             p, repo = self.launch_stack(Path(t), "tools/dev")
             d = devports.scan([])
+            self.assertNotIn("recent", d)
             g = [g for g in d["groups"] if g["path"] == str(repo)][0]
-            self.assertIsNotNone(g["stack"])
             self.assertEqual(g["stack"]["pid"], p.pid)
-            r = devports.stop_tree(g["stack"]["pid"], g["stack"]["start"])
-            self.assertTrue(r["ok"])
+            self.assertTrue(devports.stop_tree(g["stack"]["pid"], g["stack"]["start"])["ok"])
             p.wait(timeout=5)
-            rec = [x for x in devports.scan([])["recent"] if x["id"] == g["stack"]["id"]][0]
-            # The launcher's own folder, not the repository root.
-            self.assertEqual(rec["folder"], str(repo / "tools/dev"))
-            self.assertTrue(rec["command"].endswith(" launch.py"))
-            del os
+            devports.scan([])
+            saved = [x.name for x in devports.STATE_DIR.iterdir()] if devports.STATE_DIR.exists() else []
+            self.assertNotIn("history.json", saved)
 
-    def test_history_off_keeps_nothing(self):
-        import os
-        import tempfile
-        devports.save_json(devports.STATE_DIR / "history.json", {"x": 1})
-        os.environ["DEVPORTS_HISTORY"] = "0"
-        try:
-            with tempfile.TemporaryDirectory(dir=devports.HOME) as t:
-                p, repo = self.launch_stack(Path(t), "dev")
-                d = devports.scan([])
-                self.assertEqual(d["recent"], [])
-                self.assertFalse((devports.STATE_DIR / "history.json").exists())
-                devports.stop_tree(p.pid, devports.stat_fields(p.pid)[2])
-        finally:
-            del os.environ["DEVPORTS_HISTORY"]
+    def test_history_from_older_versions_is_deleted(self):
+        d = devports.STATE_DIR
+        d.mkdir(mode=0o700)
+        for name in ("history.json", "history.tmp", "pins.tmp"):
+            (d / name).write_text("{}")
+        devports.scan([])
+        for name in ("history.json", "history.tmp", "pins.tmp"):
+            self.assertFalse((d / name).exists(), name)
 
-    def test_secret_heuristic_covers_flag_values(self):
-        for args in (["curl", "-u", "me:pw", "http://x"], ["app", "-H", "X-Thing: 1"],
-                     ["app", "--key=abc"], ["app", "--header", "Authorization: Basic eA=="]):
-            self.assertTrue(devports.looks_sensitive(args), args)
-        self.assertFalse(devports.looks_sensitive(["vite", "-p", "5173"]))
+    def test_no_command_is_ever_replayed(self):
+        import subprocess
+        r = subprocess.run([sys.executable, "-I", str(ROOT / "bin/devports.py"), "restart", "abcdefabcdef"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        src = (ROOT / "bin/devports.py").read_text()
+        self.assertNotIn("xdg-terminal-exec", src)
 
     def test_tls_probe_has_a_total_deadline(self):
         import socket

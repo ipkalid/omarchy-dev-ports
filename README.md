@@ -30,16 +30,10 @@ the terminal that is running your stack.
   **LAN** tag and a QR code for your Wi-Fi address.
 - **Stops a server or the whole stack.** Stopping one app never takes down
   the rest; *Stop stack* stops the command that launched them all.
-- **Brings stacks back.** Stacks that ran in the last day are listed under
-  *Recently stopped* with a Restart button that runs the same command again
-  in a new terminal. This works for launchers that keep their real command
-  line (`bun run`, `python`, `node`, `cargo`, `go run`, ...); `npm`, `pnpm`
-  and others that rewrite their process title can still be stopped, but not
-  restarted.
 - **Shows Docker too.** Containers with a published port appear as compact
   chips under their Compose project, with Docker's own health check.
 - **Stays out of the way.** The bar icon only appears while something is
-  running (or can be restarted).
+  running.
 
 ## Install
 
@@ -70,7 +64,7 @@ Optional:
 
 ```bash
 omarchy plugin remove ipkalid.devports
-rm -rf ~/.local/state/ipkalid-devports   # optional: pins and stack history
+rm -rf ~/.local/state/ipkalid-devports   # optional: pinned projects
 ```
 
 ## Using it
@@ -82,7 +76,6 @@ Click the `<>` icon in the bar. Right-click it to rescan.
 | App row | Open in browser · go to its terminal · phone QR · copy URL (or middle-click) · stop |
 | Project header | Click the name to open the folder · pin to top · open all apps · stop the stack |
 | Service chip | Click to open or copy the address · middle-click to stop |
-| Recently stopped | Restart the stack in a new terminal |
 
 ### Keyboard
 
@@ -116,7 +109,6 @@ Open the widget's settings from Omarchy's bar settings.
 | Include Docker containers | on | |
 | Health checks | on | Localhost only, and only while the panel is open |
 | Notify when a server stops | off | When a server exits on its own |
-| Remember stopped stacks | on | Keep each stack's command for a day so it can be restarted; off forgets them all |
 | Confirm before stopping | on | |
 | Refresh interval | 5 s | While the panel is closed; open, it rescans every 2 s |
 | Ignored ports | | Comma-separated, e.g. `9229,24678` |
@@ -153,25 +145,15 @@ Dev Ports runs inside Omarchy's shell, so it is careful about what it does.
   under; the launcher is detected only among your own runtimes and dev tools
   in the same repository, never an editor, terminal or app. Containers are
   stopped with `docker stop`.
-- **Restarting.** Restart runs only a command that Dev Ports recorded itself
-  from a stack you ran. The record holds the exact argument list (empty
-  arguments included) and the absolute path of the program that actually
-  ran, checked against the running executable. A command that can't be
-  captured whole or verified is not recorded. Restart runs that same file
-  (refusing if it has been replaced since) with the same arguments, in the
-  stack's folder, in a new terminal, after a confirmation that shows the
-  exact command and folder. The panel passes only an id, which is a hash of
-  the whole record, and nothing goes through a shell string.
-- **Secrets.** A stack whose arguments look like they carry a secret
-  (`--password`, `--token`, API keys, `-u user:pass`, auth headers, a URL
-  with a password, ...) is never written to disk, so it can't be restarted
-  from the panel. This is a pattern check and can miss an unusual flag; if
-  you pass secrets on the command line, turn off *Remember stopped stacks*
-  and nothing is kept at all.
+- **Nothing is saved about your commands.** Command lines are read live
+  from `/proc` to name and group servers and are never written to disk.
+  (Versions 2.0.0 to 2.0.2 kept stopped stacks' commands for a Restart
+  button; that feature was removed in 2.1.0, and the file those versions
+  saved is deleted on the first scan.)
 - **Displayed text.** Project names, branches and command lines are shown as
   plain text, never as rich text.
-- **Files it writes.** `~/.local/state/ipkalid-devports/` (stack history for
-  Restart, kept a day, and pinned projects), created owner-only (`0700`
+- **Files it writes.** `~/.local/state/ipkalid-devports/pins.json` (the
+  folders of pinned projects), created owner-only (`0700`
   folder, `0600` files); copies left readable by an older version are
   tightened, and links are refused. Small caches go in `$XDG_RUNTIME_DIR`.
   It never changes your projects or your configuration.
@@ -185,7 +167,7 @@ Dev Ports runs inside Omarchy's shell, so it is careful about what it does.
 | `manifest.json` | Plugin manifest and settings |
 | `DevPorts.qml` | The bar icon and the panel |
 | `Model.js` | Parsing, validation, grouping, filtering (pure JavaScript) |
-| `bin/devports.py` | The scanner and the few actions: `scan`, `health`, `focus`, `stop`, `stop-tree`, `stop-container`, `restart`, `pin`, `qr` |
+| `bin/devports.py` | The scanner and the few actions: `scan`, `health`, `focus`, `stop`, `stop-tree`, `stop-container`, `pin`, `qr` |
 | `i18n/en.json` | Strings |
 
 The panel runs `devports.py scan` on a timer and reads one JSON document.

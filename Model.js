@@ -121,23 +121,7 @@ function parse(text) {
       servers: servers
     })
   }
-  var recent = []
-  var rs = Array.isArray(doc.recent) ? doc.recent : []
-  for (var k = 0; k < rs.length && recent.length < 5; k++) {
-    var e = rs[k]
-    if (!e || !/^[0-9a-f]{12}$/.test(String(e.id))) continue
-    // The exact command Restart will run: shown whole in the confirmation,
-    // so an entry too long to show is left out rather than shortened.
-    var command = e.command === undefined || e.command === null ? "" : String(e.command)
-    var folder = e.folder === undefined || e.folder === null ? "" : String(e.folder)
-    if (command === "" || command.length > 8192 || folder === "" || folder.length > 1024) continue
-    recent.push({
-      id: String(e.id), name: clip(e.name, 60), branch: clip(e.branch, 40),
-      command: command, folder: folder, stoppedAt: int(e.stoppedAt),
-      apps: Array.isArray(e.apps) ? e.apps.slice(0, 12).map(function(a) { return clip(a, 30) }) : []
-    })
-  }
-  return { groups: groups, count: count, recent: recent }
+  return { groups: groups, count: count }
 }
 
 // Per group: apps (rows with a page to open) and services (chips).
@@ -208,13 +192,6 @@ function structureKey(groups) {
   })
 }
 
-// The dialog wraps only between words: add zero-width break points after
-// path separators and inside very long tokens, so a long command is shown
-// whole instead of clipped. The visible text is unchanged.
-function breakable(text) {
-  return String(text).replace(/([\/=,:])/g, "$1\u200B").replace(/([^\s\u200B]{28})(?=[^\s\u200B])/g, "$1\u200B")
-}
-
 // Escape for notification bodies, which daemons may read as markup.
 function escapeMarkup(text) {
   return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -275,5 +252,5 @@ if (typeof module !== "undefined") module.exports = {
   uptime: uptime, shortCommand: shortCommand, safeUrl: safeUrl, safePath: safePath, GLYPHS: GLYPHS,
   safeLanUrl: safeLanUrl, split: split, sharedStart: sharedStart, matches: matches,
   filterGroups: filterGroups, memText: memText, escapeMarkup: escapeMarkup,
-  liveMap: liveMap, structureKey: structureKey, breakable: breakable
+  liveMap: liveMap, structureKey: structureKey
 }

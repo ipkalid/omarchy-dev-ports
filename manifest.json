@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ipkalid.devports",
   "name": "Dev Ports",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "author": "Khalid Alhazmi",
   "license": "MIT",
   "description": "Your local dev servers, grouped by project folder, with their framework and one click to open them in the browser.",
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Dev Ports",
-    "description": "Running dev servers grouped by repository, with health, stack controls, phone QR, terminal jump and restart",
+    "description": "Running dev servers grouped by repository, with health, stack controls, phone QR and terminal jump",
     "category": "Development",
     "allowMultiple": false,
     "defaultSection": "right",
@@ -28,8 +28,7 @@
       "showCount": false,
       "healthChecks": true,
       "notifyOnStop": false,
-      "density": "Auto",
-      "rememberStacks": true
+      "density": "Auto"
     },
     "schema": [
       {
@@ -85,13 +84,6 @@
         "label": "Notify when a server stops",
         "defaultValue": false,
         "description": "Send a notification when a server exits on its own (crash, killed in its terminal). Stopping it from the panel never notifies."
-      },
-      {
-        "key": "rememberStacks",
-        "type": "boolean",
-        "label": "Remember stopped stacks",
-        "defaultValue": true,
-        "description": "Keep the command of each stack you run for a day, owner-only, so Recently stopped can restart it. Commands that look like they carry a secret are never kept. Off forgets them all."
       },
       {
         "key": "confirmStop",

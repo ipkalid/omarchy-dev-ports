@@ -10,7 +10,7 @@ import "Model.js" as Model
 // Dev Ports: the dev servers running on this machine, grouped by repository.
 //
 // bin/devports.py does the looking (ss + /proc + docker, read-only) and the
-// few things that act (stop, focus, restart); this file shows the result.
+// few things that act (stop, focus); this file shows the result.
 // Each group is one repo or stack: apps you open in a browser are rows with
 // a live health dot, databases and containers are compact chips under them.
 Panel {
@@ -29,7 +29,6 @@ Panel {
   readonly property bool confirmStop: setting("confirmStop", true) !== false
   readonly property bool healthChecks: setting("healthChecks", true) !== false
   readonly property bool notifyOnStop: setting("notifyOnStop", false) === true
-  readonly property bool rememberStacks: setting("rememberStacks", true) !== false
   readonly property string density: String(setting("density", "Auto"))
   readonly property string ignoredPorts: String(setting("ignoredPorts", "")).replace(/[^0-9,]/g, "").slice(0, 400)
 
@@ -46,9 +45,7 @@ Panel {
     terminal: String.fromCodePoint(0xF018D), // console
     pin: String.fromCodePoint(0xF0403),      // pin
     pinOff: String.fromCodePoint(0xF0404),   // pin-off
-    search: String.fromCodePoint(0xF0349),   // magnify
-    restart: String.fromCodePoint(0xF0709),  // restart
-    history: String.fromCodePoint(0xF02DA)   // history
+    search: String.fromCodePoint(0xF0349)    // magnify
   })
 
   readonly property color ink: root.bar ? root.bar.foreground : Commons.Color.foreground
@@ -87,7 +84,6 @@ Panel {
   function liveOf(server) { return root.live[Model.serverId(server)] || server }
   property var visibleGroups: []   // after the filter
   property var flat: []            // visible app rows, cursor order
-  property var recent: []
   property int totalApps: 0
   property int totalServices: 0
   property int totalContainers: 0
@@ -119,12 +115,6 @@ Panel {
     var u = Model.uptime(startedAt, root.nowSec)
     if (u.key === "") return ""
     return u.key === "up.now" ? t(u.key) : strings.tn(u.key, u.n).arg(num(u.n))
-  }
-
-  function agoText(at) {
-    var u = Model.uptime(at, root.nowSec)
-    if (u.key === "") return ""
-    return u.key === "up.now" ? t("ago.now") : strings.tn(u.key.replace("up.", "ago."), u.n).arg(num(u.n))
   }
 
   // Monorepo apps are named by their folder (admin, api, chat); the
@@ -195,7 +185,7 @@ Panel {
     var cmd = helperCmd(["scan"])
     if (root.includeDocker) cmd.push("--docker")
     scanner.command = cmd
-    scanner.environment = { "DEVPORTS_IGNORE": root.ignoredPorts, "DEVPORTS_HISTORY": root.rememberStacks ? "1" : "0" }
+    scanner.environment = { "DEVPORTS_IGNORE": root.ignoredPorts }
     scanner.running = true
     scanDeadline.restart()
   }
@@ -244,7 +234,6 @@ Panel {
       root.groups = parsed.groups
       root.rebuild()
     }
-    if (JSON.stringify(parsed.recent) !== JSON.stringify(root.recent)) root.recent = parsed.recent
   }
 
   // A server that disappears without being stopped from here: crashed,
@@ -439,13 +428,12 @@ Panel {
     if (p.action === "stopStack")
       return strings.tn("confirm.stopStack", p.subject.stack.servers).arg(num(p.subject.stack.servers)).arg(p.subject.name)
         + "\n" + p.subject.stack.command
-    if (p.action === "restart") return t("confirm.restart") + "\n\n" + Model.breakable(p.subject.command) + "\n\n" + t("confirm.restartIn").arg(Model.breakable(p.subject.folder))
     return ""
   }
 
   function confirmLabel() {
     var p = root.pending
-    return p && p.action === "restart" ? t("action.restart") : t("action.stop")
+    return t("action.stop")
   }
 
   function perform(action, subject) {
@@ -465,9 +453,6 @@ Panel {
       root.expectedGone = all
       Quickshell.execDetached(helperCmd(["stop-tree", String(subject.stack.pid), String(subject.stack.start)]))
       say(t("notice.stoppedStack").arg(subject.name))
-    } else if (action === "restart") {
-      Quickshell.execDetached(helperCmd(["restart", subject.id]))
-      say(t("notice.restarting").arg(subject.name))
     }
     settle.restart()
   }
@@ -531,8 +516,7 @@ Panel {
     function count(): int { return root.count }
   }
 
-  // Stays (dimmed) while a stopped stack can be restarted from the panel.
-  visible: root.count > 0 || root.recent.length > 0 || !root.hideWhenEmpty || root.opened
+  visible: root.count > 0 || !root.hideWhenEmpty || root.opened
   implicitWidth: visible ? button.implicitWidth : 0
   implicitHeight: visible ? button.implicitHeight : 0
 
@@ -545,7 +529,7 @@ Panel {
     text: root.glyphs.bar
     dimmed: root.count === 0
     slotSize: Style.bar.iconSlot * (root.showCount && root.count > 0 && !vertical ? 1.15 : 1)
-    tooltipText: root.count === 0 ? (root.recent.length > 0 ? root.t("bar.recent") : root.t("bar.empty"))
+    tooltipText: root.count === 0 ? root.t("bar.empty")
       : strings.tn("bar.tooltip", root.count).arg(root.num(root.count))
     onPressed: function(b) {
       if (b === Qt.RightButton) root.refresh()
@@ -806,25 +790,6 @@ Panel {
               model: root.visibleGroups
               delegate: GroupBlock {}
             }
-          }
-        }
-
-        // Stacks that ran here in the last day and have stopped.
-        Column {
-          visible: root.recent.length > 0 && root.query === ""
-          width: parent.width
-          spacing: Style.space(2)
-
-          PanelSeparator { width: parent.width; foreground: root.ink }
-          PanelSectionHeader {
-            text: root.t("recent.title")
-            foreground: root.ink
-            fontFamily: root.fontFamily
-            leftPadding: Style.space(8)
-          }
-          Repeater {
-            model: root.recent
-            delegate: RecentRow {}
           }
         }
 
@@ -1379,77 +1344,6 @@ Panel {
         font.pixelSize: Style.font.caption
         anchors.verticalCenter: parent.verticalCenter
       }
-    }
-  }
-
-  // A stack that stopped: name, branch, when, its apps, and Restart.
-  component RecentRow: Item {
-    id: rec
-    required property var modelData
-    width: parent ? parent.width : 0
-    implicitHeight: Math.max(Style.space(40), recCol.implicitHeight + Style.space(10))
-
-    HoverHandler { id: recHover }
-    Rectangle {
-      anchors.fill: parent
-      radius: Style.cornerRadius
-      color: Util.alpha(root.ink, recHover.hovered ? 0.06 : 0)
-    }
-
-    Text {
-      id: recGlyph
-      anchors.left: parent.left
-      anchors.leftMargin: Style.space(14)
-      anchors.verticalCenter: parent.verticalCenter
-      textFormat: Text.PlainText
-      text: root.glyphs.history
-      color: root.dim
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.body
-    }
-
-    Column {
-      id: recCol
-      anchors.left: recGlyph.right
-      anchors.leftMargin: Style.space(12)
-      anchors.right: restartButton.left
-      anchors.rightMargin: Style.space(6)
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: Style.space(1)
-      Text {
-        width: parent.width
-        textFormat: Text.PlainText
-        text: rec.modelData.name + (rec.modelData.branch !== "" ? "  " + root.glyphs.branch + " " + rec.modelData.branch : "")
-        color: root.ink
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.bodySmall
-        elide: Text.ElideRight
-      }
-      Text {
-        width: parent.width
-        textFormat: Text.PlainText
-        text: [root.t("recent.stopped").arg(root.agoText(rec.modelData.stoppedAt)), rec.modelData.apps.join(", ")]
-          .filter(function(x) { return x !== "" }).join("  ·  ")
-        color: root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
-      }
-    }
-
-    Button {
-      id: restartButton
-      anchors.right: parent.right
-      anchors.rightMargin: Style.space(4)
-      anchors.verticalCenter: parent.verticalCenter
-      text: root.t("action.restart")
-      iconText: root.glyphs.restart
-      tooltipText: root.t("action.restartTip")
-      fontSize: Style.font.caption
-      foreground: root.ink
-      fontFamily: root.fontFamily
-      bordered: true
-      onClicked: root.ask("restart", rec.modelData)
     }
   }
 }
